@@ -76,3 +76,15 @@ def execute(fn, payload):
                 os.environ.pop('SYNC_CURRENT_RUN', None)
             else:
                 os.environ['SYNC_CURRENT_RUN'] = original
+
+
+def fingerprints():
+    with contextlib.closing(db()) as c:
+        c.execute('CREATE TABLE IF NOT EXISTS employee_state (source_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, synced_at REAL NOT NULL)')
+        c.commit()
+        return dict(c.execute('SELECT source_key,fingerprint FROM employee_state'))
+
+
+def save_fingerprint(source_key, fingerprint):
+    with contextlib.closing(db()) as c, c:
+        c.execute('INSERT INTO employee_state VALUES (?,?,?) ON CONFLICT(source_key) DO UPDATE SET fingerprint=excluded.fingerprint,synced_at=excluded.synced_at', (source_key, fingerprint, time.time()))

@@ -2,6 +2,7 @@
 """Sync book employees into Superset accounts and department groups."""
 import argparse
 import hmac
+import hashlib
 import json
 import logging
 import os
@@ -132,13 +133,36 @@ def sync(payload):
     if not lock.acquire(blocking=False):
         raise RuntimeError('Another sync is running')
     try:
-        api = Client()
-        users = api.all('users')
-        # Scan book first, including accounts not yet present in Superset.
+        # Source scan remains read-only; unchanged employees cause no Superset requests.
         records = business_users([mobile] if mobile else None)
+        source_count = len(records)
         by_mobile = {}
         for row in records:
             by_mobile.setdefault(str(row['mobile']).strip(), []).append(row)
+        baseline = sync_runtime.fingerprints()
+        scope = os.environ['SUPERSET_URL'].rstrip('/') if 'SUPERSET_URL' in os.environ else 'default'
+        pending = {}
+        skipped_unchanged = 0
+        for phone, matches in list(by_mobile.items()):
+            if len(matches) != 1:
+                continue
+            row = matches[0]
+            key = scope + ':' + str(row['id'])
+            digest = hashlib.sha256(json.dumps({
+                'version': 1, 'mobile': phone, 'name': row.get('user_name'),
+                'department': row.get('department'), 'email': row.get('email'),
+                'group_prefix': prefix,
+            }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            if not boolean(payload.get('force', False)) and baseline.get(key) == digest:
+                del by_mobile[phone]
+                skipped_unchanged += 1
+            else:
+                pending[phone] = (key, digest)
+        if not by_mobile:
+            return {'dry_run': dry_run, 'source_count': source_count,
+                    'skipped_unchanged': skipped_unchanged, 'total': 0, 'results': []}
+        api = Client()
+        users = api.all('users')
         existing = {u['username']: u for u in users}
         users = [existing.get(phone, {'id': None, 'username': phone}) for phone in sorted(by_mobile)]
         groups = api.all('groups')
@@ -214,9 +238,11 @@ def sync(payload):
                 'email_changed': email_changed, 'before_email': before_email, 'after_email': source_email if email_changed else before_email,
                 'before_group_ids': sorted(current), 'after_group_ids': sorted(desired),
                 'removed_managed_group_ids': sorted((current & managed) - ({target} if target else set()))})
+            if not dry_run:
+                sync_runtime.save_fingerprint(*pending[user['username']])
             if os.getenv('SYNC_CURRENT_RUN'):
                 sync_runtime.event(os.environ['SYNC_CURRENT_RUN'], 'account_completed', results[-1])
-        return {'dry_run': dry_run, 'total': len(results), 'results': results}
+        return {'dry_run': dry_run, 'source_count': source_count, 'skipped_unchanged': skipped_unchanged, 'total': len(results), 'results': results}
     finally:
         lock.release()
 
@@ -275,6 +301,7 @@ def main():
     load_env()
     os.umask(0o077)
     parser = argparse.ArgumentParser()
+    parser.add_argument('--force', action='store_true', help='Ignore source fingerprints and reconcile all selected employees')
     parser.add_argument('--status', action='store_true', help='Show last 20 persisted runs')
     parser.add_argument('--reconcile', action='store_true')
     parser.add_argument('--mobile')
@@ -284,7 +311,7 @@ def main():
         print(json.dumps(sync_runtime.status(), ensure_ascii=False, indent=2))
         return
     if args.reconcile or args.mobile:
-        print(json.dumps(sync_runtime.execute(sync, {'mobile': args.mobile or '', 'dry_run': not args.apply}), ensure_ascii=False, indent=2))
+        print(json.dumps(sync_runtime.execute(sync, {'mobile': args.mobile or '', 'dry_run': not args.apply, 'force': args.force}), ensure_ascii=False, indent=2))
         return
     if args.apply:
         parser.error('--apply requires --reconcile or --mobile')

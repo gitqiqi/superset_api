@@ -1,5 +1,6 @@
 import copy
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 import superset_group_sync_service as app
@@ -37,6 +38,11 @@ class FakeClient:
 
 class SyncTests(unittest.TestCase):
     def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state_env = patch.dict(os.environ, {'SYNC_STATE_DIR': self.tmp.name})
+        self.state_env.start()
+        self.addCleanup(self.state_env.stop)
         self.api = FakeClient()
         self.rows = [{'id': 101, 'mobile': '13800000000', 'department': '财务'}]
         self.client_patch = patch.object(app, 'Client', return_value=self.api)
@@ -58,7 +64,7 @@ class SyncTests(unittest.TestCase):
         app.sync({'dry_run': False})
         self.assertEqual(self.api.membership, [11, 12])
         result = app.sync({'dry_run': False})
-        self.assertEqual(result['results'][0]['action'], 'unchanged')
+        self.assertEqual(result['skipped_unchanged'], 1)
         self.assertEqual(len(self.api.writes), 1)
 
     def test_missing_business_user_does_not_change_existing_account(self):
@@ -106,7 +112,7 @@ class SyncTests(unittest.TestCase):
         self.rows[0]['email'] = 'work@example.com'
         app.sync({'dry_run': False})
         self.assertEqual(self.api.email, 'work@example.com')
-        self.assertEqual(app.sync({'dry_run': False})['results'][0]['action'], 'unchanged')
+        self.assertEqual(app.sync({'dry_run': False})['skipped_unchanged'], 1)
 
     def test_email_preview_and_blank_preserve(self):
         self.rows[0]['email'] = 'new@example.com'
@@ -116,6 +122,22 @@ class SyncTests(unittest.TestCase):
         self.rows[0]['email'] = ''
         app.sync({'dry_run': False})
         self.assertEqual(self.api.email, 'old@example.com')
+
+    def test_incremental_skips_api_and_email_change_rechecks(self):
+        app.sync({'dry_run': False})
+        with patch.object(app, 'Client', side_effect=AssertionError('API should not be called')):
+            self.assertEqual(app.sync({'dry_run': False})['skipped_unchanged'], 1)
+        self.rows[0]['email'] = 'changed@example.com'
+        app.sync({'dry_run': False})
+        self.assertEqual(self.api.email, 'changed@example.com')
+
+    def test_force_bypasses_baseline(self):
+        app.sync({'dry_run': False})
+        self.assertEqual(app.sync({'dry_run': True, 'force': True})['total'], 1)
+
+    def test_preview_does_not_advance_baseline(self):
+        app.sync({})
+        self.assertEqual(app.sync({})['total'], 1)
 
     def test_empty_prefix_rejected(self):
         with patch.dict(os.environ, {'GROUP_PREFIX': ''}):

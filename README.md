@@ -63,3 +63,11 @@ curl -X POST http://127.0.0.1:8089/sync/superset/group/reconcile \
 通过 book.admin_user.employee_id 工号关联 bi.dim_org_auth_dingtalk_user_info_df.job_number，读取 email；同工号多条记录只有非空邮箱一致时才采用，存在不同邮箱时跳过邮箱同步；空或明显无效的邮箱不覆盖已有值。新账号无有效来源邮箱时仍使用占位邮箱。预览和变更日志包含邮箱前后值，需限制状态目录访问。已有账号邮箱通过 API 更新并回读校验。
 
 数据来源已切换到 Hologres 数据库 db：book.admin_user、book.admin_organ、bi.dim_org_auth_dingtalk_user_info_df。使用 HOLO_* 环境变量，端口80为 PostgreSQL 协议，连接显式启用只读事务及60秒语句超时；不再直连盒子 MySQL。
+
+## 增量模式（默认）
+
+首次没有本地基线时全量对账。每轮仍读取 Holo 员工快照，按来源员工ID保存字段摘要；手机号、姓名、部门、邮箱或组前缀变化时才处理该员工。没有变化时不调用 Superset API。只有账号处理成功后才更新 SQLite employee_state，预览、跳过及失败不推进基线；部分成功后重试会跳过已成功员工。
+
+这是“来源快照＋摘要增量”，不是 CDC，不依赖 update_date，因此也能发现钉钉邮箱单独变化。账号已有字段的更新范围仍为邮箱及部门组；姓名参与变化检测但暂不覆盖现有姓名。离职/删除仍不自动停用。
+
+普通运行受本地摘要限制，不会发现 Superset 侧人工修改；需要时用 `--reconcile --force` 预览、`--reconcile --force --apply` 强制对账，HTTP请求对应 `force:true`。建议定期维护时强制核对。删除状态库或换服务器未迁移状态库，会重新全量对账。必须持久化 SYNC_STATE_DIR，不要放临时目录。

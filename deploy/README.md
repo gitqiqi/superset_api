@@ -56,3 +56,5 @@ WHERE run_id='替换为实际run_id' ORDER BY id;
 停止：sudo systemctl disable --now superset-sync.timer；必要时 sudo systemctl stop superset-sync.service。日志保留由 journald 配置管理；SQLite 记录不自动清理，定期备份并按企业保留期限归档，避免持续增长。
 
 数据来源已切换到 Hologres 数据库 db：book.admin_user、book.admin_organ、bi.dim_org_auth_dingtalk_user_info_df。使用 HOLO_* 环境变量，端口80为 PostgreSQL 协议，连接显式启用只读事务及60秒语句超时；不再直连盒子 MySQL。
+
+当前版本定时任务默认按摘要增量，仅变化员工访问 Superset。状态目录须随服务器迁移。必要时在 service 的 ExecStart 添加 --force 执行一次全量核对，完成后去掉，避免每5分钟全量。普通增量不会发现目标端人工变更。
