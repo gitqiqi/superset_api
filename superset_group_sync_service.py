@@ -3,6 +3,7 @@
 import argparse
 import hmac
 import hashlib
+import secrets
 import json
 import logging
 import os
@@ -194,9 +195,7 @@ def sync(payload):
                     'target_group': name, 'action': 'would_create_account_and_sync_group'})
                 continue
             if created_account:
-                password = os.getenv('SUPERSET_INITIAL_PASSWORD', '')
-                if not password:
-                    raise ValueError('SUPERSET_INITIAL_PASSWORD is required to create accounts')
+                password = secrets.token_urlsafe(48)
                 person = matches[0]
                 # No automatic roles. Access is inherited from manually configured group roles.
                 created = api.call('POST', '/api/v1/security/users/', json={

@@ -1,6 +1,6 @@
 # Linux 服务器部署（systemd）
 
-部署前：账号创建仍使用 SUPERSET_INITIAL_PASSWORD，统一登录尚未接入；确认登录方案后再启用正式定时任务。本次只增加运行管理功能，未自动更改密码策略。
+新账号自动生成独立随机密码，不记录或分发；已有账号密码不修改。统一登录尚未接入，同步账号不代表统一登录已可用。
 
 将代码上传到 /opt/superset_api，不上传本机 .env、__pycache__、state 或测试输出。需要 Python 3.10+，可访问 Hologres PostgreSQL 协议 和 Superset HTTPS。
 

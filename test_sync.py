@@ -84,12 +84,13 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result['results'][0]['action'], 'would_create_account_and_sync_group')
         self.assertEqual(self.api.writes, [])
 
-    def test_missing_password_prevents_creation(self):
+    def test_create_without_configured_password(self):
         self.api.users = []
         with patch.dict(os.environ, {'SUPERSET_INITIAL_PASSWORD': ''}):
-            with self.assertRaises(ValueError):
-                app.sync({'dry_run': False})
-        self.assertEqual(self.api.writes, [])
+            app.sync({'dry_run': False})
+        password = self.api.writes[0][2]['password']
+        self.assertGreaterEqual(len(password), 48)
+        self.assertNotIn(password, str(app.sync({})))
 
     def test_create_missing_account_without_roles(self):
         self.api.users = []
