@@ -2,7 +2,7 @@
 
 部署前：账号创建仍使用 SUPERSET_INITIAL_PASSWORD，统一登录尚未接入；确认登录方案后再启用正式定时任务。本次只增加运行管理功能，未自动更改密码策略。
 
-将代码上传到 /opt/superset_api，不上传本机 .env、__pycache__、state 或测试输出。需要 Python 3.10+，可访问 book MySQL 和 Superset HTTPS。
+将代码上传到 /opt/superset_api，不上传本机 .env、__pycache__、state 或测试输出。需要 Python 3.10+，可访问 Hologres PostgreSQL 协议 和 Superset HTTPS。
 
 以下命令在服务器执行：
 
@@ -17,7 +17,7 @@ sudo install -m 644 /opt/superset_api/deploy/superset-sync.timer /etc/systemd/sy
 sudo systemctl daemon-reload
 ```
 
-填写 /etc/superset-sync.env：book 只读连接、Superset 管理凭据、账号初始化策略。GROUP_PREFIX 必须专用于本同步服务。定时模式不监听 HTTP，不需要 SYNC_API_KEY；不要同时开启内置 MONITOR_ENABLED。
+填写 /etc/superset-sync.env：Hologres 只读连接、Superset 管理凭据、账号初始化策略。GROUP_PREFIX 必须专用于本同步服务。定时模式不监听 HTTP，不需要 SYNC_API_KEY；不要同时开启内置 MONITOR_ENABLED。
 
 先预览：编辑 service，把 ExecStart 末尾的 --apply 去掉，执行：
 
@@ -54,3 +54,5 @@ WHERE run_id='替换为实际run_id' ORDER BY id;
 进程锁覆盖整轮及重试，CLI和服务共享同一状态目录时不会并行写入。进程异常退出后锁由操作系统释放；下一轮把遗留 running 标记为 interrupted。服务超时可能留下 running，下一轮启动后修正。不要在不同机器同时运行。
 
 停止：sudo systemctl disable --now superset-sync.timer；必要时 sudo systemctl stop superset-sync.service。日志保留由 journald 配置管理；SQLite 记录不自动清理，定期备份并按企业保留期限归档，避免持续增长。
+
+数据来源已切换到 Hologres 数据库 db：book.admin_user、book.admin_organ、book.we_user。使用 HOLO_* 环境变量，端口80为 PostgreSQL 协议，连接显式启用只读事务及60秒语句超时；不再直连盒子 MySQL。

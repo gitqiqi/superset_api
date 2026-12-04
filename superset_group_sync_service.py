@@ -9,7 +9,8 @@ from pathlib import Path
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import pymysql
+import psycopg2
+import psycopg2.extras
 import requests
 import sync_runtime
 
@@ -79,18 +80,21 @@ class Client:
 
 def business_users(mobiles=None):
     sql = '''SELECT au.id, au.mobile, au.user_name, parent.name AS department, wu.email, wu.biz_mail
-    FROM admin_user au
+    FROM book.admin_user au
     LEFT JOIN (SELECT user_id, MAX(email) AS email, MAX(biz_mail) AS biz_mail
-        FROM we_user WHERE del_flag=0 GROUP BY user_id HAVING COUNT(*)=1) wu ON wu.user_id=au.we_user_id
-    LEFT JOIN admin_organ ao ON ao.id=au.admin_organ_id AND ao.del_flag=0
-    LEFT JOIN admin_organ parent ON parent.id = CASE
+        FROM book.we_user WHERE del_flag=0 GROUP BY user_id HAVING COUNT(*)=1) wu ON wu.user_id=au.we_user_id
+    LEFT JOIN book.admin_organ ao ON ao.id=au.admin_organ_id AND ao.del_flag=0
+    LEFT JOIN book.admin_organ parent ON parent.id = CASE
         WHEN LENGTH(ao.parent_ids)-LENGTH(REPLACE(ao.parent_ids, ',', ''))+1 >= 4
-        THEN SUBSTRING_INDEX(SUBSTRING_INDEX(ao.parent_ids, ',', 4), ',', -1)
+        THEN NULLIF(split_part(ao.parent_ids, ',', 4), '')::BIGINT
         ELSE au.admin_organ_id END AND parent.del_flag=0
     WHERE au.del_flag=0 AND au.status=1 AND au.mobile IS NOT NULL AND au.mobile <> '' {}'''
-    conn = pymysql.connect(host=os.environ['BOX_DB_HOST'], port=int(os.getenv('BOX_DB_PORT', '3306')),
-        user=os.environ['BOX_DB_USER'], password=os.environ['BOX_DB_PASSWORD'],
-        database=os.environ['BOX_DB_NAME'], charset='utf8mb4', cursorclass=pymysql.cursors.DictCursor)
+    conn = psycopg2.connect(host=os.environ['HOLO_HOST'], port=int(os.getenv('HOLO_PORT', '80')),
+        user=os.environ['HOLO_USER'], password=os.environ['HOLO_PASSWORD'],
+        dbname=os.getenv('HOLO_DATABASE', 'db'), connect_timeout=15,
+        cursor_factory=psycopg2.extras.RealDictCursor,
+        options='-c default_transaction_read_only=on -c statement_timeout=60000')
+    conn.set_session(readonly=True)
     try:
         rows = []
         with conn.cursor() as cur:
