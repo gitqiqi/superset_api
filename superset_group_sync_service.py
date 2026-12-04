@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psycopg2
@@ -22,7 +23,10 @@ def load_env():
         line = line.strip()
         if line and not line.startswith('#') and '=' in line:
             key, value = line.split('=', 1)
-            os.environ.setdefault(key.strip(), value.strip().strip('\"\''))
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+                value = value[1:-1]
+            os.environ.setdefault(key.strip(), value)
 
 
 def boolean(value):
@@ -81,6 +85,8 @@ class Client:
 
 
 def business_users(mobiles=None):
+    if mobiles == []:
+        return []
     sql = '''SELECT au.id, au.mobile, au.user_name, au.password AS source_password, parent.name AS department, dt.email
     FROM book.admin_user au
     LEFT JOIN (
@@ -93,7 +99,8 @@ def business_users(mobiles=None):
     LEFT JOIN book.admin_organ ao ON ao.id=au.admin_organ_id AND ao.del_flag=0
     LEFT JOIN book.admin_organ parent ON parent.id = CASE
         WHEN LENGTH(ao.parent_ids)-LENGTH(REPLACE(ao.parent_ids, ',', ''))+1 >= 4
-        THEN NULLIF(split_part(ao.parent_ids, ',', 4), '')::BIGINT
+        THEN CASE WHEN split_part(ao.parent_ids, ',', 4) ~ '^[0-9]+$'
+             THEN split_part(ao.parent_ids, ',', 4)::BIGINT ELSE au.admin_organ_id END
         ELSE au.admin_organ_id END AND parent.del_flag=0
     WHERE au.del_flag=0 AND au.status=1 AND au.mobile IS NOT NULL AND au.mobile <> '' {}'''
     conn = psycopg2.connect(host=os.environ['HOLO_HOST'], port=int(os.getenv('HOLO_PORT', '80')),
@@ -109,14 +116,9 @@ def business_users(mobiles=None):
                 cur.execute(sql.format('AND au.mobile IN (' + ','.join(['%s'] * len(mobiles)) + ')'), mobiles)
                 rows.extend(cur.fetchall())
             else:
-                after_id = 0
-                while True:
-                    cur.execute(sql.format('AND au.id > %s ORDER BY au.id LIMIT 500'), (after_id,))
-                    batch = list(cur.fetchall())
-                    rows.extend(batch)
-                    if len(batch) < 500:
-                        break
-                    after_id = batch[-1]['id']
+                # Read a single statement snapshot; do not recompute DingTalk aggregation per page.
+                cur.execute(sql.format('ORDER BY au.id'))
+                rows.extend(cur.fetchall())
         return rows
     finally:
         conn.close()
@@ -134,8 +136,11 @@ def sync(payload):
     if not lock.acquire(blocking=False):
         raise RuntimeError('Another sync is running')
     try:
+        started = time.monotonic()
         # Source scan remains read-only; unchanged employees cause no Superset requests.
         records = business_users([mobile] if mobile else None)
+        source_seconds = round(time.monotonic() - started, 3)
+        logging.info('Source read completed: rows=%s elapsed=%.3fs', len(records), source_seconds)
         source_count = len(records)
         by_mobile = {}
         for row in records:
@@ -161,7 +166,7 @@ def sync(payload):
                 pending[phone] = (key, digest)
         if not by_mobile:
             return {'dry_run': dry_run, 'source_count': source_count,
-                    'skipped_unchanged': skipped_unchanged, 'total': 0, 'results': []}
+                    'source_seconds': source_seconds, 'skipped_unchanged': skipped_unchanged, 'total': 0, 'results': []}
         api = Client()
         users = api.all('users')
         existing = {u['username']: u for u in users}
@@ -175,83 +180,90 @@ def sync(payload):
         managed = {gid for name, gid in by_name.items() if name.startswith(prefix)}
         results = []
         for user in users:
-            matches = by_mobile.get(user['username'], [])
-            if len(matches) != 1 or not matches[0].get('department'):
-                results.append({'user_id': user['id'], 'action': 'skipped',
-                    'reason': 'Business match missing, ambiguous, or department missing'})
-                continue
-            name = prefix + matches[0]['department'].strip()
-            if len(name) > 100:
-                results.append({'user_id': user['id'], 'action': 'skipped', 'reason': 'Group name exceeds 100 characters'})
-                continue
-            # Create only after a unique valid book employee and department are confirmed.
-            person = matches[0]
-            source_email = str(person.get('email') or '').strip()
-            if source_email and ('@' not in source_email or any(c.isspace() for c in source_email)):
-                source_email = ''
-            created_account = user['id'] is None
-            if created_account:
-                password = person.get('source_password')
-                reason = None
-                if not password:
-                    reason = 'Source password missing'
-                elif re.fullmatch(r'[0-9a-fA-F]{32,128}', password) or password.startswith(('$2', 'pbkdf2:', 'scrypt:', '{')):
-                    reason = 'Source password is hash-shaped; API requires plaintext; use SSO'
-                elif os.getenv('SOURCE_PASSWORD_FORMAT', 'unknown') != 'plaintext':
-                    reason = 'Source password format not confirmed plaintext'
-                if reason:
-                    results.append({'user_id': None, 'business_user_id': person['id'],
-                        'target_group': name, 'action': 'skipped', 'reason': reason})
+            try:
+                matches = by_mobile.get(user['username'], [])
+                if len(matches) != 1 or not matches[0].get('department'):
+                    results.append({'user_id': user['id'], 'action': 'skipped',
+                        'reason': 'Business match missing, ambiguous, or department missing'})
                     continue
-                if dry_run:
-                    results.append({'user_id': None, 'business_user_id': person['id'],
-                        'target_group': name, 'action': 'would_create_account_and_sync_group'})
+                name = prefix + matches[0]['department'].strip()
+                if len(name) > 100:
+                    results.append({'user_id': user['id'], 'action': 'skipped', 'reason': 'Group name exceeds 100 characters'})
                     continue
-                # No automatic roles. Access is inherited from manually configured group roles.
-                created = api.call('POST', '/api/v1/security/users/', json={
-                    'username': user['username'], 'first_name': person.get('user_name') or user['username'],
-                    'last_name': '', 'email': source_email or user['username'] + '@' + os.getenv('SUPERSET_EMAIL_DOMAIN', 'genyuanxue.local'),
-                    'password': password, 'active': True, 'roles': [], 'groups': []})
-                user['id'] = created.get('id', created.get('result', {}).get('id'))
-                if user['id'] is None:
-                    raise RuntimeError('Account creation returned no ID')
-            # Read current membership immediately before planning/writing.
-            detail = api.call('GET', f"/api/v1/security/users/{user['id']}")['result']
-            before_email = detail.get('email')
-            email_changed = bool(source_email and source_email != before_email)
-            if email_changed and not dry_run:
-                api.call('PUT', f"/api/v1/security/users/{user['id']}", json={'email': source_email})
-                if api.call('GET', f"/api/v1/security/users/{user['id']}")['result'].get('email') != source_email:
-                    raise RuntimeError('Email verification failed')
-            current = {g['id'] for g in detail.get('groups', [])}
-            target = by_name.get(name)
-            desired = (current - managed) | ({target} if target is not None else set())
-            changed = target is None or current != desired
-            if changed and not dry_run:
-                if target is None:
-                    created = api.call('POST', '/api/v1/security/groups/', json={
-                        'name': name, 'description': 'Business department group managed by sync service', 'roles': [], 'users': []})
-                    target = created.get('id', created.get('result', {}).get('id'))
+                # Create only after a unique valid book employee and department are confirmed.
+                person = matches[0]
+                source_email = str(person.get('email') or '').strip()
+                if source_email and ('@' not in source_email or any(c.isspace() for c in source_email)):
+                    source_email = ''
+                created_account = user['id'] is None
+                if created_account:
+                    password = person.get('source_password')
+                    reason = None
+                    if not password:
+                        reason = 'Source password missing'
+                    elif re.fullmatch(r'[0-9a-fA-F]{32,128}', password) or password.startswith(('$2', 'pbkdf2:', 'scrypt:', '{')):
+                        reason = 'Source password is hash-shaped; API requires plaintext; use SSO'
+                    elif os.getenv('SOURCE_PASSWORD_FORMAT', 'unknown') != 'plaintext':
+                        reason = 'Source password format not confirmed plaintext'
+                    if reason:
+                        results.append({'user_id': None, 'business_user_id': person['id'],
+                            'target_group': name, 'action': 'skipped', 'reason': reason})
+                        continue
+                    if dry_run:
+                        results.append({'user_id': None, 'business_user_id': person['id'],
+                            'target_group': name, 'action': 'would_create_account_and_sync_group'})
+                        continue
+                    # No automatic roles. Access is inherited from manually configured group roles.
+                    created = api.call('POST', '/api/v1/security/users/', json={
+                        'username': user['username'], 'first_name': person.get('user_name') or user['username'],
+                        'last_name': '', 'email': source_email or user['username'] + '@' + os.getenv('SUPERSET_EMAIL_DOMAIN', 'genyuanxue.local'),
+                        'password': password, 'active': True, 'roles': [], 'groups': []})
+                    user['id'] = created.get('id', created.get('result', {}).get('id'))
+                    if user['id'] is None:
+                        raise RuntimeError('Account creation returned no ID')
+                # Read current membership immediately before planning/writing.
+                detail = api.call('GET', f"/api/v1/security/users/{user['id']}")['result']
+                before_email = detail.get('email')
+                email_changed = bool(source_email and source_email != before_email)
+                if email_changed and not dry_run:
+                    api.call('PUT', f"/api/v1/security/users/{user['id']}", json={'email': source_email})
+                    if api.call('GET', f"/api/v1/security/users/{user['id']}")['result'].get('email') != source_email:
+                        raise RuntimeError('Email verification failed')
+                current = {g['id'] for g in detail.get('groups', [])}
+                target = by_name.get(name)
+                desired = (current - managed) | ({target} if target is not None else set())
+                changed = target is None or current != desired
+                if changed and not dry_run:
                     if target is None:
-                        raise RuntimeError('Group creation returned no ID')
-                    by_name[name] = target
-                    managed.add(target)
-                desired = (current - managed) | {target}
-                # Only write groups: preserve active status, password and direct roles.
-                api.call('PUT', f"/api/v1/security/users/{user['id']}", json={'groups': sorted(desired)})
-                verified = api.call('GET', f"/api/v1/security/users/{user['id']}")['result']
-                if {g['id'] for g in verified.get('groups', [])} != desired:
-                    raise RuntimeError('Membership verification failed')
-            results.append({'user_id': user['id'], 'target_group': name,
-                'action': 'created_account_and_synced_group' if created_account else (('would_update' if dry_run else 'updated') if (changed or email_changed) else 'unchanged'),
-                'email_changed': email_changed, 'before_email': before_email, 'after_email': source_email if email_changed else before_email,
-                'before_group_ids': sorted(current), 'after_group_ids': sorted(desired),
-                'removed_managed_group_ids': sorted((current & managed) - ({target} if target else set()))})
-            if not dry_run:
-                sync_runtime.save_fingerprint(*pending[user['username']])
-            if os.getenv('SYNC_CURRENT_RUN'):
-                sync_runtime.event(os.environ['SYNC_CURRENT_RUN'], 'account_completed', results[-1])
-        return {'dry_run': dry_run, 'source_count': source_count, 'skipped_unchanged': skipped_unchanged, 'total': len(results), 'results': results}
+                        created = api.call('POST', '/api/v1/security/groups/', json={
+                            'name': name, 'description': 'Business department group managed by sync service', 'roles': [], 'users': []})
+                        target = created.get('id', created.get('result', {}).get('id'))
+                        if target is None:
+                            raise RuntimeError('Group creation returned no ID')
+                        by_name[name] = target
+                        managed.add(target)
+                    desired = (current - managed) | {target}
+                    # Only write groups: preserve active status, password and direct roles.
+                    api.call('PUT', f"/api/v1/security/users/{user['id']}", json={'groups': sorted(desired)})
+                    verified = api.call('GET', f"/api/v1/security/users/{user['id']}")['result']
+                    if {g['id'] for g in verified.get('groups', [])} != desired:
+                        raise RuntimeError('Membership verification failed')
+                results.append({'user_id': user['id'], 'target_group': name,
+                    'action': 'created_account_and_synced_group' if created_account else (('would_update' if dry_run else 'updated') if (changed or email_changed) else 'unchanged'),
+                    'email_changed': email_changed, 'before_email': before_email, 'after_email': source_email if email_changed else before_email,
+                    'before_group_ids': sorted(current), 'after_group_ids': sorted(desired),
+                    'removed_managed_group_ids': sorted((current & managed) - ({target} if target else set()))})
+                if os.getenv('SYNC_CURRENT_RUN'):
+                    sync_runtime.event(os.environ['SYNC_CURRENT_RUN'], 'account_completed', results[-1])
+                if not dry_run:
+                    sync_runtime.save_fingerprint(*pending[user['username']])
+            except Exception as exc:
+                failure = {'user_id': user['id'], 'business_user_id': by_mobile[user['username']][0]['id'],
+                           'action': 'failed', 'error_type': type(exc).__name__}
+                results.append(failure)
+                if os.getenv('SYNC_CURRENT_RUN'):
+                    sync_runtime.event(os.environ['SYNC_CURRENT_RUN'], 'account_failed', failure)
+        return {'dry_run': dry_run, 'source_count': source_count, 'source_seconds': source_seconds, 'elapsed_seconds': round(time.monotonic()-started,3), 'failed': sum(x['action']=='failed' for x in results), 'blocked': sum(x['action']=='skipped' for x in results), 'skipped_unchanged': skipped_unchanged, 'total': len(results), 'results': results}
     finally:
         lock.release()
 

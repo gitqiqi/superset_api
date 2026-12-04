@@ -11,7 +11,7 @@ WorkingDirectory=/opt/superset_api
 EnvironmentFile=/etc/superset-sync.env
 Environment=SYNC_STATE_DIR=/var/lib/superset-sync
 Environment=MONITOR_ENABLED=false
-ExecStart=/opt/superset_api/.venv/bin/python /opt/superset_api/superset_group_sync_service.py --reconcile --apply
+ExecStart=/opt/superset_api/.venv/bin/python /opt/superset_api/superset_group_sync_service.py --reconcile
 StateDirectory=superset-sync
 StateDirectoryMode=0700
 UMask=0077

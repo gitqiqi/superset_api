@@ -140,6 +140,20 @@ class SyncTests(unittest.TestCase):
         app.sync({})
         self.assertEqual(app.sync({})['total'], 1)
 
+    def test_failed_account_does_not_stop_next_employee(self):
+        self.rows.append({'id': 102, 'mobile': '13900000000', 'department': '财务', 'email': ''})
+        self.api.users.append({'id': 2, 'username': '13900000000'})
+        original = self.api.call
+        def call(method, path, **kwargs):
+            if path.endswith('/users/1'):
+                raise RuntimeError('unavailable')
+            return original(method, path, **kwargs)
+        with patch.object(self.api, 'call', side_effect=call):
+            result = app.sync({'dry_run': False})
+        self.assertEqual(result['failed'], 1)
+        self.assertTrue(any(x['action'] == 'updated' for x in result['results']))
+        self.assertEqual(len(app.sync_runtime.fingerprints()), 1)
+
     def test_empty_prefix_rejected(self):
         with patch.dict(os.environ, {'GROUP_PREFIX': ''}):
             with self.assertRaises(ValueError):

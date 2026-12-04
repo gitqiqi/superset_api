@@ -58,9 +58,11 @@ def execute(fn, payload):
                     result = fn(payload)
                     for item in result.get('results', []):
                         event(run_id, 'result', item)
+                    if result.get('failed'):
+                        raise RuntimeError('Some accounts failed; retry pending source records')
                     result['run_id'] = run_id
                     with contextlib.closing(db()) as c, c:
-                        c.execute("UPDATE runs SET status='success',finished=? WHERE id=?", (time.time(), run_id))
+                        c.execute("UPDATE runs SET status=?,finished=? WHERE id=?", ('blocked' if result.get('blocked') else 'success', time.time(), run_id))
                     return result
                 except Exception as exc:
                     # Record classification only: raw driver errors may include credentials.

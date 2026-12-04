@@ -44,3 +44,7 @@ class RuntimeTests(unittest.TestCase):
             return {'results': []}
         runtime.execute(work, {})
         self.assertEqual(next(x for x in runtime.status() if x['id']=='old')['status'], 'interrupted')
+
+    def test_blocked_run_not_reported_success(self):
+        runtime.execute(lambda _: {'blocked': 1, 'results': []}, {})
+        self.assertEqual(runtime.status()[0]['status'], 'blocked')
