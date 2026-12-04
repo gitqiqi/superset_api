@@ -82,12 +82,12 @@ def business_users(mobiles=None):
     sql = '''SELECT au.id, au.mobile, au.user_name, parent.name AS department, dt.email
     FROM book.admin_user au
     LEFT JOIN (
-        SELECT TRIM(mobile) AS mobile, MAX(NULLIF(TRIM(email), '')) AS email
+        SELECT TRIM(job_number) AS job_number, MAX(NULLIF(TRIM(email), '')) AS email
         FROM bi.dim_org_auth_dingtalk_user_info_df
-        WHERE NULLIF(TRIM(mobile), '') IS NOT NULL
-        GROUP BY TRIM(mobile)
+        WHERE NULLIF(TRIM(job_number), '') IS NOT NULL
+        GROUP BY TRIM(job_number)
         HAVING COUNT(DISTINCT NULLIF(TRIM(email), '')) = 1
-    ) dt ON dt.mobile=TRIM(au.mobile)
+    ) dt ON dt.job_number=TRIM(au.employee_id)
     LEFT JOIN book.admin_organ ao ON ao.id=au.admin_organ_id AND ao.del_flag=0
     LEFT JOIN book.admin_organ parent ON parent.id = CASE
         WHEN LENGTH(ao.parent_ids)-LENGTH(REPLACE(ao.parent_ids, ',', ''))+1 >= 4
