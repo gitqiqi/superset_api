@@ -57,3 +57,7 @@ curl -X POST http://127.0.0.1:8089/sync/superset/group/reconcile \
 ## 服务器运行管理
 
 详见 [deploy/README.md](deploy/README.md)。新增 SQLite 持久化状态、变更事件、跨进程锁、指数退避重试与 systemd 定时器。`--status` 可查看最近20次运行。不同时启用内置监控和 systemd timer。
+
+## 邮箱同步
+
+通过 book.admin_user.we_user_id 关联 book.we_user.user_id（只接受唯一且未删除记录）。优先 biz_mail，缺失时使用 email；空或明显无效的邮箱不覆盖已有值。新账号无有效来源邮箱时仍使用占位邮箱。预览和变更日志包含邮箱前后值，需限制状态目录访问。已有账号邮箱通过 API 更新并回读校验。

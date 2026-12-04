@@ -11,15 +11,19 @@ class FakeClient:
         self.groups = [{'id': 10, 'name': 'box_旧部门'}, {'id': 11, 'name': '手动组'}, {'id': 12, 'name': 'box_财务'}]
         self.membership = [10, 11]
         self.writes = []
+        self.email = "old@example.com"
 
     def all(self, resource):
         return copy.deepcopy(getattr(self, resource))
 
     def call(self, method, path, **kwargs):
         if method == 'GET':
-            return {'result': {'groups': [{'id': x} for x in self.membership], 'roles': [{'id': 9}]}}
+            return {'result': {'groups': [{'id': x} for x in self.membership], 'roles': [{'id': 9}], 'email': self.email}}
         self.writes.append((method, path, kwargs['json']))
         if method == 'PUT':
+            if set(kwargs['json']) == {'email'}:
+                self.email = kwargs['json']['email']
+                return {}
             assert set(kwargs['json']) == {'groups'}
             self.membership = kwargs['json']['groups']
             return {}
@@ -97,6 +101,21 @@ class SyncTests(unittest.TestCase):
         app.sync({'dry_run': False})
         self.assertEqual(self.api.writes[0][2]['roles'], [])
         self.assertEqual(self.api.membership, [11, 20])
+
+    def test_email_update_and_repeat(self):
+        self.rows[0]['biz_mail'] = 'work@example.com'
+        app.sync({'dry_run': False})
+        self.assertEqual(self.api.email, 'work@example.com')
+        self.assertEqual(app.sync({'dry_run': False})['results'][0]['action'], 'unchanged')
+
+    def test_email_preview_and_blank_preserve(self):
+        self.rows[0]['email'] = 'new@example.com'
+        result = app.sync({})
+        self.assertTrue(result['results'][0]['email_changed'])
+        self.assertEqual(self.api.email, 'old@example.com')
+        self.rows[0]['email'] = ''
+        app.sync({'dry_run': False})
+        self.assertEqual(self.api.email, 'old@example.com')
 
     def test_empty_prefix_rejected(self):
         with patch.dict(os.environ, {'GROUP_PREFIX': ''}):

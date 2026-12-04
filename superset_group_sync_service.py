@@ -78,8 +78,10 @@ class Client:
 
 
 def business_users(mobiles=None):
-    sql = '''SELECT au.id, au.mobile, au.user_name, parent.name AS department
+    sql = '''SELECT au.id, au.mobile, au.user_name, parent.name AS department, wu.email, wu.biz_mail
     FROM admin_user au
+    LEFT JOIN (SELECT user_id, MAX(email) AS email, MAX(biz_mail) AS biz_mail
+        FROM we_user WHERE del_flag=0 GROUP BY user_id HAVING COUNT(*)=1) wu ON wu.user_id=au.we_user_id
     LEFT JOIN admin_organ ao ON ao.id=au.admin_organ_id AND ao.del_flag=0
     LEFT JOIN admin_organ parent ON parent.id = CASE
         WHEN LENGTH(ao.parent_ids)-LENGTH(REPLACE(ao.parent_ids, ',', ''))+1 >= 4
@@ -149,6 +151,10 @@ def sync(payload):
                 results.append({'user_id': user['id'], 'action': 'skipped', 'reason': 'Group name exceeds 100 characters'})
                 continue
             # Create only after a unique valid book employee and department are confirmed.
+            person = matches[0]
+            source_email = str(person.get('biz_mail') or person.get('email') or '').strip()
+            if source_email and ('@' not in source_email or any(c.isspace() for c in source_email)):
+                source_email = ''
             created_account = user['id'] is None
             if created_account and dry_run:
                 results.append({'user_id': None, 'business_user_id': matches[0]['id'],
@@ -162,13 +168,19 @@ def sync(payload):
                 # No automatic roles. Access is inherited from manually configured group roles.
                 created = api.call('POST', '/api/v1/security/users/', json={
                     'username': user['username'], 'first_name': person.get('user_name') or user['username'],
-                    'last_name': '', 'email': user['username'] + '@' + os.getenv('SUPERSET_EMAIL_DOMAIN', 'genyuanxue.local'),
+                    'last_name': '', 'email': source_email or user['username'] + '@' + os.getenv('SUPERSET_EMAIL_DOMAIN', 'genyuanxue.local'),
                     'password': password, 'active': True, 'roles': [], 'groups': []})
                 user['id'] = created.get('id', created.get('result', {}).get('id'))
                 if user['id'] is None:
                     raise RuntimeError('Account creation returned no ID')
             # Read current membership immediately before planning/writing.
             detail = api.call('GET', f"/api/v1/security/users/{user['id']}")['result']
+            before_email = detail.get('email')
+            email_changed = bool(source_email and source_email != before_email)
+            if email_changed and not dry_run:
+                api.call('PUT', f"/api/v1/security/users/{user['id']}", json={'email': source_email})
+                if api.call('GET', f"/api/v1/security/users/{user['id']}")['result'].get('email') != source_email:
+                    raise RuntimeError('Email verification failed')
             current = {g['id'] for g in detail.get('groups', [])}
             target = by_name.get(name)
             desired = (current - managed) | ({target} if target is not None else set())
@@ -189,7 +201,8 @@ def sync(payload):
                 if {g['id'] for g in verified.get('groups', [])} != desired:
                     raise RuntimeError('Membership verification failed')
             results.append({'user_id': user['id'], 'target_group': name,
-                'action': 'created_account_and_synced_group' if created_account else (('would_update' if dry_run else 'updated') if changed else 'unchanged'),
+                'action': 'created_account_and_synced_group' if created_account else (('would_update' if dry_run else 'updated') if (changed or email_changed) else 'unchanged'),
+                'email_changed': email_changed, 'before_email': before_email, 'after_email': source_email if email_changed else before_email,
                 'before_group_ids': sorted(current), 'after_group_ids': sorted(desired),
                 'removed_managed_group_ids': sorted((current & managed) - ({target} if target else set()))})
             if os.getenv('SYNC_CURRENT_RUN'):
