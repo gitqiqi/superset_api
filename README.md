@@ -71,3 +71,5 @@ curl -X POST http://127.0.0.1:8089/sync/superset/group/reconcile \
 这是“来源快照＋摘要增量”，不是 CDC，不依赖 update_date，因此也能发现钉钉邮箱单独变化。账号已有字段的更新范围仍为邮箱及部门组；姓名参与变化检测但暂不覆盖现有姓名。离职/删除仍不自动停用。
 
 普通运行受本地摘要限制，不会发现 Superset 侧人工修改；需要时用 `--reconcile --force` 预览、`--reconcile --force --apply` 强制对账，HTTP请求对应 `force:true`。建议定期维护时强制核对。删除状态库或换服务器未迁移状态库，会重新全量对账。必须持久化 SYNC_STATE_DIR，不要放临时目录。
+
+账号创建策略更新：不再使用统一初始密码，SUPERSET_INITIAL_PASSWORD 已废弃。来源为 book.admin_user.mobile/password；只有 SOURCE_PASSWORD_FORMAT=plaintext 且密码非空、非哈希形态时，创建 API 才直接使用来源密码。缺失、疑似哈希或格式未确认时跳过创建，预览同样显示阻断原因，不推进增量状态。已有账号不重置密码。当前来源为32位十六进制形态，不能用 API 复制成可验证原密码的账号，应接统一认证。密码不写入状态、摘要、日志或输出。

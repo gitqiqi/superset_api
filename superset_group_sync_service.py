@@ -3,6 +3,7 @@
 import argparse
 import hmac
 import hashlib
+import re
 import json
 import logging
 import os
@@ -80,7 +81,7 @@ class Client:
 
 
 def business_users(mobiles=None):
-    sql = '''SELECT au.id, au.mobile, au.user_name, parent.name AS department, dt.email
+    sql = '''SELECT au.id, au.mobile, au.user_name, au.password AS source_password, parent.name AS department, dt.email
     FROM book.admin_user au
     LEFT JOIN (
         SELECT TRIM(job_number) AS job_number, MAX(NULLIF(TRIM(email), '')) AS email
@@ -149,7 +150,7 @@ def sync(payload):
             row = matches[0]
             key = scope + ':' + str(row['id'])
             digest = hashlib.sha256(json.dumps({
-                'version': 1, 'mobile': phone, 'name': row.get('user_name'),
+                'version': 2, 'mobile': phone, 'name': row.get('user_name'),
                 'department': row.get('department'), 'email': row.get('email'),
                 'group_prefix': prefix,
             }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -189,15 +190,23 @@ def sync(payload):
             if source_email and ('@' not in source_email or any(c.isspace() for c in source_email)):
                 source_email = ''
             created_account = user['id'] is None
-            if created_account and dry_run:
-                results.append({'user_id': None, 'business_user_id': matches[0]['id'],
-                    'target_group': name, 'action': 'would_create_account_and_sync_group'})
-                continue
             if created_account:
-                password = os.getenv('SUPERSET_INITIAL_PASSWORD', '12345678')
+                password = person.get('source_password')
+                reason = None
                 if not password:
-                    raise ValueError('SUPERSET_INITIAL_PASSWORD must not be empty')
-                person = matches[0]
+                    reason = 'Source password missing'
+                elif re.fullmatch(r'[0-9a-fA-F]{32,128}', password) or password.startswith(('$2', 'pbkdf2:', 'scrypt:', '{')):
+                    reason = 'Source password is hash-shaped; API requires plaintext; use SSO'
+                elif os.getenv('SOURCE_PASSWORD_FORMAT', 'unknown') != 'plaintext':
+                    reason = 'Source password format not confirmed plaintext'
+                if reason:
+                    results.append({'user_id': None, 'business_user_id': person['id'],
+                        'target_group': name, 'action': 'skipped', 'reason': reason})
+                    continue
+                if dry_run:
+                    results.append({'user_id': None, 'business_user_id': person['id'],
+                        'target_group': name, 'action': 'would_create_account_and_sync_group'})
+                    continue
                 # No automatic roles. Access is inherited from manually configured group roles.
                 created = api.call('POST', '/api/v1/security/users/', json={
                     'username': user['username'], 'first_name': person.get('user_name') or user['username'],

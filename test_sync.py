@@ -44,14 +44,14 @@ class SyncTests(unittest.TestCase):
         self.state_env.start()
         self.addCleanup(self.state_env.stop)
         self.api = FakeClient()
-        self.rows = [{'id': 101, 'mobile': '13800000000', 'department': '财务'}]
+        self.rows = [{'id': 101, 'mobile': '13800000000', 'department': '财务', 'source_password': 'source-test-password!'}]
         self.client_patch = patch.object(app, 'Client', return_value=self.api)
         self.db_patch = patch.object(app, 'business_users', side_effect=lambda _: self.rows)
         self.client_patch.start()
         self.db_patch.start()
         self.addCleanup(self.client_patch.stop)
         self.addCleanup(self.db_patch.stop)
-        self.env = patch.dict(os.environ, {'GROUP_PREFIX': 'box_'})
+        self.env = patch.dict(os.environ, {'GROUP_PREFIX': 'box_', 'SOURCE_PASSWORD_FORMAT': 'plaintext'})
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -84,11 +84,11 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result['results'][0]['action'], 'would_create_account_and_sync_group')
         self.assertEqual(self.api.writes, [])
 
-    def test_empty_initial_password_prevents_creation(self):
+    def test_source_hash_not_passed_to_create_api(self):
         self.api.users = []
-        with patch.dict(os.environ, {'SUPERSET_INITIAL_PASSWORD': ''}):
-            with self.assertRaises(ValueError):
-                app.sync({'dry_run': False})
+        self.rows[0]['source_password'] = 'a' * 32
+        result = app.sync({'dry_run': False})
+        self.assertEqual(result['results'][0]['action'], 'skipped')
         self.assertEqual(self.api.writes, [])
 
     def test_create_missing_account_without_roles(self):
@@ -98,7 +98,7 @@ class SyncTests(unittest.TestCase):
         creation = self.api.writes[0]
         self.assertEqual(creation[1], '/api/v1/security/users/')
         self.assertEqual(creation[2]['roles'], [])
-        self.assertEqual(creation[2]['password'], 'test-only-password')
+        self.assertEqual(creation[2]['password'], 'source-test-password!')
         self.assertEqual(creation[2]['username'], '13800000000')
         self.assertEqual(result['results'][0]['action'], 'created_account_and_synced_group')
         self.assertNotIn('test-only-password', str(result))
