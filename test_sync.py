@@ -90,6 +90,23 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result['results'][0]['action'], 'would_create_account_and_sync_group')
         self.assertEqual(self.api.writes, [])
 
+    def test_conflicting_email_does_not_block_new_account(self):
+        self.api.users = [{'id': 99, 'username': 'other', 'email': 'shared@example.com'}]
+        self.rows[0]['email'] = 'shared@example.com'
+        result = app.sync({'dry_run': False})
+        creation = next(w[2] for w in self.api.writes if w[1] == '/api/v1/security/users/')
+        self.assertEqual(creation['email'], '13800000000@genyuanxue.local')
+        self.assertTrue(result['results'][0]['email_conflict'])
+        self.assertEqual(result['failed'], 0)
+
+    def test_conflicting_email_preserves_existing_email(self):
+        self.api.users.append({'id': 99, 'username': 'other', 'email': 'shared@example.com'})
+        self.rows[0]['email'] = 'shared@example.com'
+        result = app.sync({'dry_run': False})
+        self.assertEqual(self.api.email, 'old@example.com')
+        self.assertTrue(result['results'][0]['email_conflict'])
+        self.assertEqual(result['failed'], 0)
+
     def test_creation_uses_default_not_source_hash(self):
         self.api.users = []
         self.rows[0]['source_password'] = 'a' * 32

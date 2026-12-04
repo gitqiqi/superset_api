@@ -172,6 +172,7 @@ def sync(payload):
         api = Client()
         users = api.all('users')
         existing = {u['username']: u for u in users}
+        email_owners = {str(u['email']).strip().lower(): u['id'] for u in users if u.get('email')}
         users = [existing.get(phone, {'id': None, 'username': phone}) for phone in sorted(by_mobile)]
         groups = api.all('groups')
         by_name = {}
@@ -214,6 +215,10 @@ def sync(payload):
                 source_email = str(person.get('email') or '').strip()
                 if source_email and ('@' not in source_email or any(c.isspace() for c in source_email)):
                     source_email = ''
+                email_conflict = bool(source_email and source_email.lower() in email_owners
+                                      and email_owners[source_email.lower()] != user['id'])
+                if email_conflict:
+                    source_email = ''
                 created_account = user['id'] is None
                 if created_account:
                     password = os.getenv('SUPERSET_INITIAL_PASSWORD', '12345678')
@@ -242,6 +247,8 @@ def sync(payload):
                     user['id'] = created.get('id', created.get('result', {}).get('id'))
                     if user['id'] is None:
                         raise RuntimeError('Account creation returned no ID')
+                if not dry_run and created_account:
+                    email_owners[(source_email or user['username'] + '@' + os.getenv('SUPERSET_EMAIL_DOMAIN', 'genyuanxue.local')).lower()] = user['id']
                 # Read current membership immediately before planning/writing.
                 detail = api.call('GET', f"/api/v1/security/users/{user['id']}")['result']
                 current_roles = {r['id'] for r in detail.get('roles', [])}
@@ -258,6 +265,9 @@ def sync(payload):
                     api.call('PUT', f"/api/v1/security/users/{user['id']}", json={'email': source_email})
                     if api.call('GET', f"/api/v1/security/users/{user['id']}")['result'].get('email') != source_email:
                         raise RuntimeError('Email verification failed')
+                    if before_email:
+                        email_owners.pop(before_email.lower(), None)
+                    email_owners[source_email.lower()] = user['id']
                 current = {g['id'] for g in detail.get('groups', [])}
                 target = by_name.get(name)
                 desired = (current - managed) | ({target} if target is not None else set())
@@ -280,12 +290,12 @@ def sync(payload):
                 results.append({'user_id': user['id'], 'target_group': name,
                     'action': 'created_account_and_synced_group' if created_account else (('would_update' if dry_run else 'updated') if (changed or email_changed or role_changed) else 'unchanged'),
                     'role_name': role_name, 'role_changed': role_changed, 'before_role_ids': sorted(current_roles), 'after_role_ids': sorted(desired_roles),
-                    'email_changed': email_changed, 'before_email': before_email, 'after_email': source_email if email_changed else before_email,
+                    'email_conflict': email_conflict, 'email_changed': email_changed, 'before_email': before_email, 'after_email': source_email if email_changed else before_email,
                     'before_group_ids': sorted(current), 'after_group_ids': sorted(desired),
                     'removed_managed_group_ids': sorted((current & managed) - ({target} if target else set()))})
                 if os.getenv('SYNC_CURRENT_RUN'):
                     sync_runtime.event(os.environ['SYNC_CURRENT_RUN'], 'account_completed', results[-1])
-                if not dry_run:
+                if not dry_run and not email_conflict:
                     sync_runtime.save_fingerprint(*pending[user['username']])
             except Exception as exc:
                 failure = {'user_id': user['id'], 'business_user_id': by_mobile[user['username']][0]['id'],
