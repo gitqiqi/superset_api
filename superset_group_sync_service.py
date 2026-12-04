@@ -204,11 +204,22 @@ def sync(payload):
                         results.append({'user_id': None, 'business_user_id': person['id'],
                             'target_group': name, 'action': 'would_create_account_and_sync_group'})
                         continue
+                    # Superset requires nonempty roles or groups during account creation.
+                    target = by_name.get(name)
+                    if target is None:
+                        group = api.call('POST', '/api/v1/security/groups/', json={
+                            'name': name, 'description': 'Business department group managed by sync service',
+                            'roles': [], 'users': []})
+                        target = group.get('id', group.get('result', {}).get('id'))
+                        if target is None:
+                            raise RuntimeError('Group creation returned no ID')
+                        by_name[name] = target
+                        managed.add(target)
                     # No automatic roles. Access is inherited from manually configured group roles.
                     created = api.call('POST', '/api/v1/security/users/', json={
                         'username': user['username'], 'first_name': person.get('user_name') or user['username'],
                         'last_name': '', 'email': source_email or user['username'] + '@' + os.getenv('SUPERSET_EMAIL_DOMAIN', 'genyuanxue.local'),
-                        'password': password, 'active': True, 'roles': [], 'groups': []})
+                        'password': password, 'active': True, 'roles': [], 'groups': [target]})
                     user['id'] = created.get('id', created.get('result', {}).get('id'))
                     if user['id'] is None:
                         raise RuntimeError('Account creation returned no ID')

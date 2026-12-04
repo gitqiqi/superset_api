@@ -99,6 +99,7 @@ class SyncTests(unittest.TestCase):
         creation = self.api.writes[0]
         self.assertEqual(creation[1], '/api/v1/security/users/')
         self.assertEqual(creation[2]['roles'], [])
+        self.assertEqual(creation[2]['groups'], [12])
         self.assertEqual(creation[2]['password'], 'test-only-password')
         self.assertEqual(creation[2]['username'], '13800000000')
         self.assertEqual(result['results'][0]['action'], 'created_account_and_synced_group')
