@@ -62,3 +62,5 @@ WHERE run_id='替换为实际run_id' ORDER BY id;
 整轮运行上限为10分钟（TimeoutStartSec=10min），超时由systemd终止，锁随进程退出释放。定时器在本轮结束后间隔5分钟再次执行；成功记录保留，失败/未完成记录下一轮重试。连续失败告警尚未实现，可通过systemctl状态和journalctl排查。更新服务器配置后需重新安装service文件并执行 systemctl daemon-reload。
 
 账号创建策略更新：不再使用统一初始密码，SUPERSET_INITIAL_PASSWORD 已废弃。来源为 book.admin_user.mobile/password；只有 SOURCE_PASSWORD_FORMAT=plaintext 且密码非空、非哈希形态时，创建 API 才直接使用来源密码。缺失、疑似哈希或格式未确认时跳过创建，预览同样显示阻断原因，不推进增量状态。已有账号不重置密码。当前来源为32位十六进制形态，不能用 API 复制成可验证原密码的账号，应接统一认证。密码不写入状态、摘要、日志或输出。
+
+最新密码策略：新账号创建时使用 SUPERSET_INITIAL_PASSWORD（默认12345678），不再读取盒子密码，SOURCE_PASSWORD_FORMAT不再使用。已有账号密码不变。更新/etc/superset-sync.env后下次任务自动读取，无需重载systemd；改service文件才需daemon-reload。

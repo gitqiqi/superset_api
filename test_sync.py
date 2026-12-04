@@ -84,12 +84,13 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result['results'][0]['action'], 'would_create_account_and_sync_group')
         self.assertEqual(self.api.writes, [])
 
-    def test_source_hash_not_passed_to_create_api(self):
+    def test_creation_uses_default_not_source_hash(self):
         self.api.users = []
         self.rows[0]['source_password'] = 'a' * 32
-        result = app.sync({'dry_run': False})
-        self.assertEqual(result['results'][0]['action'], 'skipped')
-        self.assertEqual(self.api.writes, [])
+        with patch.dict(os.environ):
+            os.environ.pop('SUPERSET_INITIAL_PASSWORD', None)
+            app.sync({'dry_run': False})
+        self.assertEqual(self.api.writes[0][2]['password'], '12345678')
 
     def test_create_missing_account_without_roles(self):
         self.api.users = []
@@ -98,7 +99,7 @@ class SyncTests(unittest.TestCase):
         creation = self.api.writes[0]
         self.assertEqual(creation[1], '/api/v1/security/users/')
         self.assertEqual(creation[2]['roles'], [])
-        self.assertEqual(creation[2]['password'], 'source-test-password!')
+        self.assertEqual(creation[2]['password'], 'test-only-password')
         self.assertEqual(creation[2]['username'], '13800000000')
         self.assertEqual(result['results'][0]['action'], 'created_account_and_synced_group')
         self.assertNotIn('test-only-password', str(result))

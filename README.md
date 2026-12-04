@@ -11,11 +11,9 @@ Hologres只读查询员工，Superset API写账号和部门组。每轮统一按
 - 只替换受管前缀内的组，保留手动组和直接角色；不删除组，不自动停用离职账号，不覆盖已有姓名或密码。
 - 新组无角色，需在Superset手动绑定；加入已有组会继承组权限。前缀必须专用于此服务。
 
-## 密码限制
+## 账号初始密码
 
-已废弃SUPERSET_INITIAL_PASSWORD。创建账号时直接使用来源password，只有明确配置SOURCE_PASSWORD_FORMAT=plaintext，且非空、非疑似哈希才允许创建。当前来源统计均为32位十六进制形态，不能作为明文传入，创建会被blocked，不会统一设12345678或先创建再改密码。
-
-要使用盒子原密码登录，需另行接入统一认证；本项目尚未实现该认证。已有账号仍可同步邮箱和组。密码仅用于创建请求，不进入摘要、状态或日志。
+创建新账号时直接使用 SUPERSET_INITIAL_PASSWORD，默认12345678；不读取盒子密码、不复制哈希。已有账号密码不修改，员工修改密码后后续同步也不会覆盖。密码不进入摘要、状态或日志。统一认证尚未接入，新账号使用Superset本地初始密码登录。
 
 ## 安装与运行
 
@@ -29,7 +27,7 @@ chmod 600 .env
 # 填写HOLO_*及SUPERSET_*；不要提交真实凭据
 .venv/bin/python superset_group_sync_service.py --reconcile
 .venv/bin/python superset_group_sync_service.py --mobile 你的测试手机号
-# 写入（密码阻断账号仍跳过）
+# 写入
 .venv/bin/python superset_group_sync_service.py --reconcile --apply
 # 忽略摘要，强制核对目标端人工变化
 .venv/bin/python superset_group_sync_service.py --reconcile --force
@@ -42,7 +40,7 @@ chmod 600 .env
 
 服务器使用 [systemd部署说明](deploy/README.md)：完成后间隔5分钟再次运行，单轮10分钟上限。不要同时开启内置MONITOR_ENABLED轮询。默认部署service为预览，必须显式添加--apply才写入。
 
-SQLite保存运行状态、账号变更和API错误路径/状态码；失败最多重试3轮，只重试未成功保存状态的员工。单账号失败不阻止后续员工，创建超时后重新读现状，避免盲目重放POST。进程中断后锁自动释放，下轮标记遗留running为interrupted。密码受阻等跳过项使运行状态为blocked，不冒充success。
+SQLite保存运行状态、账号变更和API错误路径/状态码；失败最多重试3轮，只重试未成功保存状态的员工。单账号失败不阻止后续员工，创建超时后重新读现状，避免盲目重放POST。进程中断后锁自动释放，下轮标记遗留running为interrupted。无部门等跳过项使运行状态为blocked，不冒充success。
 
 日志不记录API请求体或密码，但账号ID、邮箱、组名属于员工信息，须限制状态目录及日志访问。SQLite暂不自动清理，按内部保留期限定期归档。没有自动失败告警；应由服务器监控检查failed/blocked及长时间未成功运行。
 
