@@ -198,9 +198,9 @@ def sync(payload):
                 created_account = user['id'] is None
                 if created_account:
                     password = os.getenv('SUPERSET_INITIAL_PASSWORD', '12345678')
-                if not password:
-                    raise ValueError('SUPERSET_INITIAL_PASSWORD must not be empty')
-                if dry_run:
+                    if not password:
+                        raise ValueError('SUPERSET_INITIAL_PASSWORD must not be empty')
+                    if dry_run:
                         results.append({'user_id': None, 'business_user_id': person['id'],
                             'target_group': name, 'action': 'would_create_account_and_sync_group'})
                         continue
