@@ -12,16 +12,22 @@ class FakeClient:
         self.groups = [{'id': 10, 'name': 'box_旧部门'}, {'id': 11, 'name': '手动组'}, {'id': 12, 'name': 'box_财务'}]
         self.membership = [10, 11]
         self.writes = []
+        self.roles = [9]
         self.email = "old@example.com"
 
     def all(self, resource):
+        if resource == 'roles':
+            return [{'id': 9, 'name': '手动角色'}, {'id': 30, 'name': 'box_role_财务'}]
         return copy.deepcopy(getattr(self, resource))
 
     def call(self, method, path, **kwargs):
         if method == 'GET':
-            return {'result': {'groups': [{'id': x} for x in self.membership], 'roles': [{'id': 9}], 'email': self.email}}
+            return {'result': {'groups': [{'id': x} for x in self.membership], 'roles': [{'id': r} for r in self.roles], 'email': self.email}}
         self.writes.append((method, path, kwargs['json']))
         if method == 'PUT':
+            if set(kwargs['json']) == {'roles'}:
+                self.roles = kwargs['json']['roles']
+                return {}
             if set(kwargs['json']) == {'email'}:
                 self.email = kwargs['json']['email']
                 return {}
@@ -155,6 +161,14 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(result['failed'], 1)
         self.assertTrue(any(x['action'] == 'updated' for x in result['results']))
         self.assertEqual(len(app.sync_runtime.fingerprints()), 1)
+
+    def test_source_role_assigned_preserving_manual_role(self):
+        self.rows[0]['source_role_id'] = 3
+        self.rows[0]['source_role_name'] = '财务'
+        result = app.sync({'dry_run': False})
+        self.assertEqual(self.api.roles, [9, 30])
+        self.assertTrue(result['results'][0]['role_changed'])
+        self.assertEqual(app.sync({'dry_run': False})['skipped_unchanged'], 1)
 
     def test_empty_prefix_rejected(self):
         with patch.dict(os.environ, {'GROUP_PREFIX': ''}):

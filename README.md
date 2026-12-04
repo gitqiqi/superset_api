@@ -8,7 +8,7 @@ Hologres只读查询员工，Superset API写账号和部门组。每轮统一按
 - 邮箱：admin_user.employee_id = bi.dim_org_auth_dingtalk_user_info_df.job_number。工号去首尾空格，非空邮箱唯一时采用；冲突或空值不覆盖已有邮箱。
 - 登录账号为来源mobile，按精确手机号匹配Superset username。重复手机号或无部门时跳过。
 - 部门沿用原逻辑：parent_ids第4段，不足4段用自身部门。组名为GROUP_PREFIX加部门名。
-- 只替换受管前缀内的组，保留手动组和直接角色；不删除组，不自动停用离职账号，不覆盖已有姓名或密码。
+- 只替换受管前缀内的组，保留手动组和非受管直接角色；不删除组，不自动停用离职账号，不覆盖已有姓名或密码。
 - 新组无角色，需在Superset手动绑定；加入已有组会继承组权限。前缀必须专用于此服务。
 
 ## 账号初始密码
@@ -53,3 +53,7 @@ HTTP模式可选：设置SYNC_API_KEY后直接运行脚本，单人POST /sync/su
 ```
 
 测试使用模拟数据和临时SQLite，不写生产Superset。
+
+## 盒子角色同步
+
+通过 book.admin_user.role_id 关联 book.admin_role.id，使用 role_name 创建或复用 ROLE_PREFIX+角色名（默认box_role_）。新建角色为空权限，管理员在Superset配置看板等权限；不复制盒子权限、不复用同名Admin等内置角色。员工角色变化时替换受管前缀角色，保留其他手动角色。来源角色为空时保留现有角色。前缀需专用；不要中途更换，旧前缀角色不会自动清理。角色ID和名称参与增量摘要。本版本升级会重新核对现有员工一次。

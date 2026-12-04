@@ -87,8 +87,9 @@ class Client:
 def business_users(mobiles=None):
     if mobiles == []:
         return []
-    sql = '''SELECT au.id, au.mobile, au.user_name, parent.name AS department, dt.email
+    sql = '''SELECT au.id, au.mobile, au.user_name, au.role_id AS source_role_id, ar.role_name AS source_role_name, parent.name AS department, dt.email
     FROM book.admin_user au
+    LEFT JOIN book.admin_role ar ON ar.id=au.role_id
     LEFT JOIN (
         SELECT TRIM(job_number) AS job_number, MAX(NULLIF(TRIM(email), '')) AS email
         FROM bi.dim_org_auth_dingtalk_user_info_df
@@ -155,9 +156,10 @@ def sync(payload):
             row = matches[0]
             key = scope + ':' + str(row['id'])
             digest = hashlib.sha256(json.dumps({
-                'version': 3, 'mobile': phone, 'name': row.get('user_name'),
+                'version': 4, 'mobile': phone, 'name': row.get('user_name'),
                 'department': row.get('department'), 'email': row.get('email'),
-                'group_prefix': prefix,
+                'group_prefix': prefix, 'source_role_id': row.get('source_role_id'),
+                'source_role_name': row.get('source_role_name'), 'role_prefix': os.getenv('ROLE_PREFIX', 'box_role_'),
             }, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             if not boolean(payload.get('force', False)) and baseline.get(key) == digest:
                 del by_mobile[phone]
@@ -178,6 +180,12 @@ def sync(payload):
                 raise RuntimeError('Duplicate group names; sync aborted')
             by_name[g['name']] = g['id']
         managed = {gid for name, gid in by_name.items() if name.startswith(prefix)}
+        role_prefix = os.getenv('ROLE_PREFIX', 'box_role_')
+        if not role_prefix.strip():
+            raise ValueError('ROLE_PREFIX must not be empty')
+        roles = api.all('roles')
+        role_map = {r['name']: r['id'] for r in roles}
+        managed_roles = {r['id'] for r in roles if r['name'].startswith(role_prefix)}
         results = []
         for user in users:
             try:
@@ -192,6 +200,17 @@ def sync(payload):
                     continue
                 # Create only after a unique valid book employee and department are confirmed.
                 person = matches[0]
+                role_name = role_prefix + str(person.get('source_role_name') or '').strip() if person.get('source_role_name') else None
+                target_role = role_map.get(role_name)
+                if role_name and len(role_name) > 64:
+                    raise ValueError('Role name exceeds 64 characters')
+                if role_name and target_role is None and not dry_run:
+                    role_response = api.call('POST', '/api/v1/security/roles/', json={'name': role_name})
+                    target_role = role_response.get('id', role_response.get('result', {}).get('id'))
+                    if target_role is None:
+                        raise RuntimeError('Role creation returned no ID')
+                    role_map[role_name] = target_role
+                    managed_roles.add(target_role)
                 source_email = str(person.get('email') or '').strip()
                 if source_email and ('@' not in source_email or any(c.isspace() for c in source_email)):
                     source_email = ''
@@ -219,12 +238,20 @@ def sync(payload):
                     created = api.call('POST', '/api/v1/security/users/', json={
                         'username': user['username'], 'first_name': person.get('user_name') or user['username'],
                         'last_name': '', 'email': source_email or user['username'] + '@' + os.getenv('SUPERSET_EMAIL_DOMAIN', 'genyuanxue.local'),
-                        'password': password, 'active': True, 'roles': [], 'groups': [target]})
+                        'password': password, 'active': True, 'roles': [target_role] if target_role else [], 'groups': [target]})
                     user['id'] = created.get('id', created.get('result', {}).get('id'))
                     if user['id'] is None:
                         raise RuntimeError('Account creation returned no ID')
                 # Read current membership immediately before planning/writing.
                 detail = api.call('GET', f"/api/v1/security/users/{user['id']}")['result']
+                current_roles = {r['id'] for r in detail.get('roles', [])}
+                desired_roles = (current_roles - managed_roles) | ({target_role} if target_role else set()) if role_name else current_roles
+                role_changed = bool(role_name and (target_role is None or current_roles != desired_roles))
+                if role_changed and not dry_run:
+                    api.call('PUT', f"/api/v1/security/users/{user['id']}", json={'roles': sorted(desired_roles)})
+                    checked = api.call('GET', f"/api/v1/security/users/{user['id']}")['result']
+                    if {r['id'] for r in checked.get('roles', [])} != desired_roles:
+                        raise RuntimeError('Role verification failed')
                 before_email = detail.get('email')
                 email_changed = bool(source_email and source_email != before_email)
                 if email_changed and not dry_run:
@@ -251,7 +278,8 @@ def sync(payload):
                     if {g['id'] for g in verified.get('groups', [])} != desired:
                         raise RuntimeError('Membership verification failed')
                 results.append({'user_id': user['id'], 'target_group': name,
-                    'action': 'created_account_and_synced_group' if created_account else (('would_update' if dry_run else 'updated') if (changed or email_changed) else 'unchanged'),
+                    'action': 'created_account_and_synced_group' if created_account else (('would_update' if dry_run else 'updated') if (changed or email_changed or role_changed) else 'unchanged'),
+                    'role_name': role_name, 'role_changed': role_changed, 'before_role_ids': sorted(current_roles), 'after_role_ids': sorted(desired_roles),
                     'email_changed': email_changed, 'before_email': before_email, 'after_email': source_email if email_changed else before_email,
                     'before_group_ids': sorted(current), 'after_group_ids': sorted(desired),
                     'removed_managed_group_ids': sorted((current & managed) - ({target} if target else set()))})
