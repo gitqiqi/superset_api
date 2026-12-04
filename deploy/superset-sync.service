@@ -19,6 +19,6 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-TimeoutStartSec=2h
+TimeoutStartSec=10min
 StandardOutput=journal
 StandardError=journal

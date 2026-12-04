@@ -58,3 +58,5 @@ WHERE run_id='替换为实际run_id' ORDER BY id;
 数据来源已切换到 Hologres 数据库 db：book.admin_user、book.admin_organ、bi.dim_org_auth_dingtalk_user_info_df。使用 HOLO_* 环境变量，端口80为 PostgreSQL 协议，连接显式启用只读事务及60秒语句超时；不再直连盒子 MySQL。
 
 当前版本定时任务默认按摘要增量，仅变化员工访问 Superset。状态目录须随服务器迁移。必要时在 service 的 ExecStart 添加 --force 执行一次全量核对，完成后去掉，避免每5分钟全量。普通增量不会发现目标端人工变更。
+
+整轮运行上限为10分钟（TimeoutStartSec=10min），超时由systemd终止，锁随进程退出释放。定时器在本轮结束后间隔5分钟再次执行；成功记录保留，失败/未完成记录下一轮重试。连续失败告警尚未实现，可通过systemctl状态和journalctl排查。更新服务器配置后需重新安装service文件并执行 systemctl daemon-reload。
