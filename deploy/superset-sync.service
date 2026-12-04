@@ -1,0 +1,24 @@
+[Unit]
+Description=Sync book employees to Superset
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=superset-sync
+Group=superset-sync
+WorkingDirectory=/opt/superset_api
+EnvironmentFile=/etc/superset-sync.env
+Environment=SYNC_STATE_DIR=/var/lib/superset-sync
+Environment=MONITOR_ENABLED=false
+ExecStart=/opt/superset_api/.venv/bin/python /opt/superset_api/superset_group_sync_service.py --reconcile --apply
+StateDirectory=superset-sync
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+TimeoutStartSec=2h
+StandardOutput=journal
+StandardError=journal

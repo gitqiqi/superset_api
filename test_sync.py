@@ -1,0 +1,108 @@
+import copy
+import os
+import unittest
+from unittest.mock import patch
+import superset_group_sync_service as app
+
+
+class FakeClient:
+    def __init__(self):
+        self.users = [{'id': 1, 'username': '13800000000'}]
+        self.groups = [{'id': 10, 'name': 'box_旧部门'}, {'id': 11, 'name': '手动组'}, {'id': 12, 'name': 'box_财务'}]
+        self.membership = [10, 11]
+        self.writes = []
+
+    def all(self, resource):
+        return copy.deepcopy(getattr(self, resource))
+
+    def call(self, method, path, **kwargs):
+        if method == 'GET':
+            return {'result': {'groups': [{'id': x} for x in self.membership], 'roles': [{'id': 9}]}}
+        self.writes.append((method, path, kwargs['json']))
+        if method == 'PUT':
+            assert set(kwargs['json']) == {'groups'}
+            self.membership = kwargs['json']['groups']
+            return {}
+        if path == '/api/v1/security/users/':
+            self.membership = []
+            return {'id': 2}
+        gid = 20
+        self.groups.append({'id': gid, 'name': kwargs['json']['name']})
+        return {'id': gid}
+
+
+class SyncTests(unittest.TestCase):
+    def setUp(self):
+        self.api = FakeClient()
+        self.rows = [{'id': 101, 'mobile': '13800000000', 'department': '财务'}]
+        self.client_patch = patch.object(app, 'Client', return_value=self.api)
+        self.db_patch = patch.object(app, 'business_users', side_effect=lambda _: self.rows)
+        self.client_patch.start()
+        self.db_patch.start()
+        self.addCleanup(self.client_patch.stop)
+        self.addCleanup(self.db_patch.stop)
+        self.env = patch.dict(os.environ, {'GROUP_PREFIX': 'box_'})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def test_preview_never_writes(self):
+        result = app.sync({})
+        self.assertEqual(result['results'][0]['action'], 'would_update')
+        self.assertEqual(self.api.writes, [])
+
+    def test_department_transfer_preserves_manual_groups_and_is_idempotent(self):
+        app.sync({'dry_run': False})
+        self.assertEqual(self.api.membership, [11, 12])
+        result = app.sync({'dry_run': False})
+        self.assertEqual(result['results'][0]['action'], 'unchanged')
+        self.assertEqual(len(self.api.writes), 1)
+
+    def test_missing_business_user_does_not_change_existing_account(self):
+        self.rows = []
+        self.assertEqual(app.sync({'dry_run': False})['results'], [])
+        self.assertEqual(self.api.writes, [])
+
+    def test_duplicate_business_mobile_is_skipped(self):
+        self.rows = self.rows * 2
+        result = app.sync({'dry_run': False})
+        self.assertEqual(result['results'][0]['action'], 'skipped')
+        self.assertEqual(self.api.writes, [])
+
+    def test_missing_superset_account_preview(self):
+        self.api.users = []
+        result = app.sync({})
+        self.assertEqual(result['results'][0]['action'], 'would_create_account_and_sync_group')
+        self.assertEqual(self.api.writes, [])
+
+    def test_missing_password_prevents_creation(self):
+        self.api.users = []
+        with patch.dict(os.environ, {'SUPERSET_INITIAL_PASSWORD': ''}):
+            with self.assertRaises(ValueError):
+                app.sync({'dry_run': False})
+        self.assertEqual(self.api.writes, [])
+
+    def test_create_missing_account_without_roles(self):
+        self.api.users = []
+        with patch.dict(os.environ, {'SUPERSET_INITIAL_PASSWORD': 'test-only-password'}):
+            result = app.sync({'dry_run': False})
+        creation = self.api.writes[0]
+        self.assertEqual(creation[1], '/api/v1/security/users/')
+        self.assertEqual(creation[2]['roles'], [])
+        self.assertEqual(creation[2]['username'], '13800000000')
+        self.assertEqual(result['results'][0]['action'], 'created_account_and_synced_group')
+        self.assertNotIn('test-only-password', str(result))
+
+    def test_create_group_without_roles(self):
+        self.rows[0]['department'] = '新部门'
+        app.sync({'dry_run': False})
+        self.assertEqual(self.api.writes[0][2]['roles'], [])
+        self.assertEqual(self.api.membership, [11, 20])
+
+    def test_empty_prefix_rejected(self):
+        with patch.dict(os.environ, {'GROUP_PREFIX': ''}):
+            with self.assertRaises(ValueError):
+                app.sync({'dry_run': False})
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Sync book employees into Superset accounts and department groups."""
+import argparse
+import hmac
+import json
+import logging
+import os
+from pathlib import Path
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pymysql
+import requests
+import sync_runtime
+
+
+def load_env():
+    for line in Path(__file__).with_name('.env').read_text().splitlines() if Path(__file__).with_name('.env').exists() else []:
+        line = line.strip()
+        if line and not line.startswith('#') and '=' in line:
+            key, value = line.split('=', 1)
+            os.environ.setdefault(key.strip(), value.strip().strip('\"\''))
+
+
+def boolean(value):
+    if isinstance(value, bool):
+        return value
+    if str(value).lower() in ('true', '1'):
+        return True
+    if str(value).lower() in ('false', '0'):
+        return False
+    raise ValueError('Expected boolean')
+
+
+class Client:
+    def __init__(self):
+        self.base = os.environ['SUPERSET_URL'].rstrip('/')
+        self.session = requests.Session()
+        token = self.call('POST', '/api/v1/security/login', json={
+            'username': os.environ['SUPERSET_USERNAME'],
+            'password': os.environ['SUPERSET_PASSWORD'], 'provider': 'db', 'refresh': True})['access_token']
+        self.session.headers['Authorization'] = 'Bearer ' + token
+        self.session.headers['X-CSRFToken'] = self.call('GET', '/api/v1/security/csrf_token/')['result']
+
+    def call(self, method, path, **kwargs):
+        run_id = os.getenv('SYNC_CURRENT_RUN')
+        # Never journal payloads: user-creation requests contain passwords.
+        if run_id and method in ('POST', 'PUT') and '/security/login' not in path:
+            sync_runtime.event(run_id, 'api_write_started', {'method': method, 'path': path})
+        try:
+            r = self.session.request(method, self.base + path, timeout=30, **kwargs)
+        except requests.RequestException:
+            if run_id:
+                sync_runtime.event(run_id, 'api_network_error', {'method': method, 'path': path})
+            raise
+        if run_id and not r.ok:
+            sync_runtime.event(run_id, 'api_error', {'method': method, 'path': path, 'http_status': r.status_code})
+        if run_id and r.ok and method in ('POST', 'PUT') and '/security/login' not in path:
+            sync_runtime.event(run_id, 'api_write_completed', {'method': method, 'path': path})
+        if not r.ok:
+            # Avoid logging server response bodies containing credentials or personal data.
+            raise RuntimeError(f'Superset API {method} {path}: HTTP {r.status_code}')
+        return r.json()
+
+    def all(self, resource):
+        rows = []
+        page = 0
+        while True:
+            data = self.call('GET', f'/api/v1/security/{resource}/', params={
+                'q': json.dumps({'page': page, 'page_size': 100, 'order_column': 'id', 'order_direction': 'asc'})})
+            part = data['result']
+            rows.extend(part)
+            if len(rows) >= data['count']:
+                return rows
+            if not part:
+                raise RuntimeError('Incomplete paginated response; sync aborted')
+            page += 1
+
+
+def business_users(mobiles=None):
+    sql = '''SELECT au.id, au.mobile, au.user_name, parent.name AS department
+    FROM admin_user au
+    LEFT JOIN admin_organ ao ON ao.id=au.admin_organ_id AND ao.del_flag=0
+    LEFT JOIN admin_organ parent ON parent.id = CASE
+        WHEN LENGTH(ao.parent_ids)-LENGTH(REPLACE(ao.parent_ids, ',', ''))+1 >= 4
+        THEN SUBSTRING_INDEX(SUBSTRING_INDEX(ao.parent_ids, ',', 4), ',', -1)
+        ELSE au.admin_organ_id END AND parent.del_flag=0
+    WHERE au.del_flag=0 AND au.status=1 AND au.mobile IS NOT NULL AND au.mobile <> '' {}'''
+    conn = pymysql.connect(host=os.environ['BOX_DB_HOST'], port=int(os.getenv('BOX_DB_PORT', '3306')),
+        user=os.environ['BOX_DB_USER'], password=os.environ['BOX_DB_PASSWORD'],
+        database=os.environ['BOX_DB_NAME'], charset='utf8mb4', cursorclass=pymysql.cursors.DictCursor)
+    try:
+        rows = []
+        with conn.cursor() as cur:
+            if mobiles is not None:
+                cur.execute(sql.format('AND au.mobile IN (' + ','.join(['%s'] * len(mobiles)) + ')'), mobiles)
+                rows.extend(cur.fetchall())
+            else:
+                after_id = 0
+                while True:
+                    cur.execute(sql.format('AND au.id > %s ORDER BY au.id LIMIT 500'), (after_id,))
+                    batch = list(cur.fetchall())
+                    rows.extend(batch)
+                    if len(batch) < 500:
+                        break
+                    after_id = batch[-1]['id']
+        return rows
+    finally:
+        conn.close()
+
+
+lock = threading.Lock()
+
+
+def sync(payload):
+    dry_run = boolean(payload.get('dry_run', True))
+    prefix = os.getenv('GROUP_PREFIX', 'box_')
+    if not prefix.strip():
+        raise ValueError('GROUP_PREFIX must not be empty')
+    mobile = str(payload.get('mobile', '')).strip()
+    if not lock.acquire(blocking=False):
+        raise RuntimeError('Another sync is running')
+    try:
+        api = Client()
+        users = api.all('users')
+        # Scan book first, including accounts not yet present in Superset.
+        records = business_users([mobile] if mobile else None)
+        by_mobile = {}
+        for row in records:
+            by_mobile.setdefault(str(row['mobile']).strip(), []).append(row)
+        existing = {u['username']: u for u in users}
+        users = [existing.get(phone, {'id': None, 'username': phone}) for phone in sorted(by_mobile)]
+        groups = api.all('groups')
+        by_name = {}
+        for g in groups:
+            if g['name'] in by_name:
+                raise RuntimeError('Duplicate group names; sync aborted')
+            by_name[g['name']] = g['id']
+        managed = {gid for name, gid in by_name.items() if name.startswith(prefix)}
+        results = []
+        for user in users:
+            matches = by_mobile.get(user['username'], [])
+            if len(matches) != 1 or not matches[0].get('department'):
+                results.append({'user_id': user['id'], 'action': 'skipped',
+                    'reason': 'Business match missing, ambiguous, or department missing'})
+                continue
+            name = prefix + matches[0]['department'].strip()
+            if len(name) > 100:
+                results.append({'user_id': user['id'], 'action': 'skipped', 'reason': 'Group name exceeds 100 characters'})
+                continue
+            # Create only after a unique valid book employee and department are confirmed.
+            created_account = user['id'] is None
+            if created_account and dry_run:
+                results.append({'user_id': None, 'business_user_id': matches[0]['id'],
+                    'target_group': name, 'action': 'would_create_account_and_sync_group'})
+                continue
+            if created_account:
+                password = os.getenv('SUPERSET_INITIAL_PASSWORD', '')
+                if not password:
+                    raise ValueError('SUPERSET_INITIAL_PASSWORD is required to create accounts')
+                person = matches[0]
+                # No automatic roles. Access is inherited from manually configured group roles.
+                created = api.call('POST', '/api/v1/security/users/', json={
+                    'username': user['username'], 'first_name': person.get('user_name') or user['username'],
+                    'last_name': '', 'email': user['username'] + '@' + os.getenv('SUPERSET_EMAIL_DOMAIN', 'genyuanxue.local'),
+                    'password': password, 'active': True, 'roles': [], 'groups': []})
+                user['id'] = created.get('id', created.get('result', {}).get('id'))
+                if user['id'] is None:
+                    raise RuntimeError('Account creation returned no ID')
+            # Read current membership immediately before planning/writing.
+            detail = api.call('GET', f"/api/v1/security/users/{user['id']}")['result']
+            current = {g['id'] for g in detail.get('groups', [])}
+            target = by_name.get(name)
+            desired = (current - managed) | ({target} if target is not None else set())
+            changed = target is None or current != desired
+            if changed and not dry_run:
+                if target is None:
+                    created = api.call('POST', '/api/v1/security/groups/', json={
+                        'name': name, 'description': 'Business department group managed by sync service', 'roles': [], 'users': []})
+                    target = created.get('id', created.get('result', {}).get('id'))
+                    if target is None:
+                        raise RuntimeError('Group creation returned no ID')
+                    by_name[name] = target
+                    managed.add(target)
+                desired = (current - managed) | {target}
+                # Only write groups: preserve active status, password and direct roles.
+                api.call('PUT', f"/api/v1/security/users/{user['id']}", json={'groups': sorted(desired)})
+                verified = api.call('GET', f"/api/v1/security/users/{user['id']}")['result']
+                if {g['id'] for g in verified.get('groups', [])} != desired:
+                    raise RuntimeError('Membership verification failed')
+            results.append({'user_id': user['id'], 'target_group': name,
+                'action': 'created_account_and_synced_group' if created_account else (('would_update' if dry_run else 'updated') if changed else 'unchanged'),
+                'before_group_ids': sorted(current), 'after_group_ids': sorted(desired),
+                'removed_managed_group_ids': sorted((current & managed) - ({target} if target else set()))})
+            if os.getenv('SYNC_CURRENT_RUN'):
+                sync_runtime.event(os.environ['SYNC_CURRENT_RUN'], 'account_completed', results[-1])
+        return {'dry_run': dry_run, 'total': len(results), 'results': results}
+    finally:
+        lock.release()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def respond(self, status, data):
+        body = json.dumps(data, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.respond(200 if self.path == '/health' else 404, {'ok': self.path == '/health'})
+
+    def do_POST(self):
+        key = os.getenv('SYNC_API_KEY', '')
+        if not key or not hmac.compare_digest(self.headers.get('X-API-Key', ''), key):
+            self.respond(401, {'error': 'Unauthorized'})
+            return
+        if self.path not in ('/sync/superset/group', '/sync/superset/group/reconcile'):
+            self.respond(404, {'error': 'Not found'})
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if length < 0 or length > 16384:
+                raise ValueError('Invalid payload length')
+            payload = json.loads(self.rfile.read(length) or b'{}')
+            if not isinstance(payload, dict):
+                raise ValueError('Expected JSON object')
+            if self.path == '/sync/superset/group' and not payload.get('mobile'):
+                raise ValueError('mobile is required')
+            self.respond(200, sync_runtime.execute(sync, payload))
+        except ValueError:
+            self.respond(400, {'error': 'Invalid request payload'})
+        except Exception:
+            logging.error('Sync request failed; inspect connectivity/configuration and retry')
+            self.respond(500, {'error': 'Sync failed; changes may be partial, reconcile can be retried'})
+
+
+def monitor(stop):
+    interval = max(30, int(os.getenv('MONITOR_INTERVAL_SECONDS', '300')))
+    while not stop.wait(interval):
+        try:
+            result = sync_runtime.execute(sync, {'dry_run': boolean(os.getenv('MONITOR_DRY_RUN', 'true'))})
+            logging.info('Monitor completed: %s accounts', result['total'])
+        except Exception:
+            logging.error('Monitor sync failed; next cycle will retry')
+
+
+def main():
+    load_env()
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--status', action='store_true', help='Show last 20 persisted runs')
+    parser.add_argument('--reconcile', action='store_true')
+    parser.add_argument('--mobile')
+    parser.add_argument('--apply', action='store_true', help='Apply instead of preview (CLI only)')
+    args = parser.parse_args()
+    if args.status:
+        print(json.dumps(sync_runtime.status(), ensure_ascii=False, indent=2))
+        return
+    if args.reconcile or args.mobile:
+        print(json.dumps(sync_runtime.execute(sync, {'mobile': args.mobile or '', 'dry_run': not args.apply}), ensure_ascii=False, indent=2))
+        return
+    if args.apply:
+        parser.error('--apply requires --reconcile or --mobile')
+    if not os.getenv('SYNC_API_KEY'):
+        parser.error('SYNC_API_KEY is required for HTTP service')
+    stop = threading.Event()
+    if boolean(os.getenv('MONITOR_ENABLED', 'false')):
+        threading.Thread(target=monitor, args=(stop,), daemon=True).start()
+    server = ThreadingHTTPServer((os.getenv('SYNC_HOST', '127.0.0.1'), int(os.getenv('SYNC_PORT', '8089'))), Handler)
+    try:
+        server.serve_forever()
+    finally:
+        stop.set()
+        server.server_close()
+
+
+if __name__ == '__main__':
+    main()
