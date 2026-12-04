@@ -60,6 +60,6 @@ curl -X POST http://127.0.0.1:8089/sync/superset/group/reconcile \
 
 ## 邮箱同步
 
-通过 book.admin_user.we_user_id 关联 book.we_user.user_id（只接受唯一且未删除记录）。优先 biz_mail，缺失时使用 email；空或明显无效的邮箱不覆盖已有值。新账号无有效来源邮箱时仍使用占位邮箱。预览和变更日志包含邮箱前后值，需限制状态目录访问。已有账号邮箱通过 API 更新并回读校验。
+通过员工手机号关联 bi.dim_org_auth_dingtalk_user_info_df.mobile，读取 email；同手机号多条记录只有非空邮箱一致时才采用，存在不同邮箱时跳过邮箱同步；空或明显无效的邮箱不覆盖已有值。新账号无有效来源邮箱时仍使用占位邮箱。预览和变更日志包含邮箱前后值，需限制状态目录访问。已有账号邮箱通过 API 更新并回读校验。
 
-数据来源已切换到 Hologres 数据库 db：book.admin_user、book.admin_organ、book.we_user。使用 HOLO_* 环境变量，端口80为 PostgreSQL 协议，连接显式启用只读事务及60秒语句超时；不再直连盒子 MySQL。
+数据来源已切换到 Hologres 数据库 db：book.admin_user、book.admin_organ、bi.dim_org_auth_dingtalk_user_info_df。使用 HOLO_* 环境变量，端口80为 PostgreSQL 协议，连接显式启用只读事务及60秒语句超时；不再直连盒子 MySQL。

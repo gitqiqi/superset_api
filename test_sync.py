@@ -103,7 +103,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.api.membership, [11, 20])
 
     def test_email_update_and_repeat(self):
-        self.rows[0]['biz_mail'] = 'work@example.com'
+        self.rows[0]['email'] = 'work@example.com'
         app.sync({'dry_run': False})
         self.assertEqual(self.api.email, 'work@example.com')
         self.assertEqual(app.sync({'dry_run': False})['results'][0]['action'], 'unchanged')

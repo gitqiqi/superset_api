@@ -79,10 +79,15 @@ class Client:
 
 
 def business_users(mobiles=None):
-    sql = '''SELECT au.id, au.mobile, au.user_name, parent.name AS department, wu.email, wu.biz_mail
+    sql = '''SELECT au.id, au.mobile, au.user_name, parent.name AS department, dt.email
     FROM book.admin_user au
-    LEFT JOIN (SELECT user_id, MAX(email) AS email, MAX(biz_mail) AS biz_mail
-        FROM book.we_user WHERE del_flag=0 GROUP BY user_id HAVING COUNT(*)=1) wu ON wu.user_id=au.we_user_id
+    LEFT JOIN (
+        SELECT TRIM(mobile) AS mobile, MAX(NULLIF(TRIM(email), '')) AS email
+        FROM bi.dim_org_auth_dingtalk_user_info_df
+        WHERE NULLIF(TRIM(mobile), '') IS NOT NULL
+        GROUP BY TRIM(mobile)
+        HAVING COUNT(DISTINCT NULLIF(TRIM(email), '')) = 1
+    ) dt ON dt.mobile=TRIM(au.mobile)
     LEFT JOIN book.admin_organ ao ON ao.id=au.admin_organ_id AND ao.del_flag=0
     LEFT JOIN book.admin_organ parent ON parent.id = CASE
         WHEN LENGTH(ao.parent_ids)-LENGTH(REPLACE(ao.parent_ids, ',', ''))+1 >= 4
@@ -156,7 +161,7 @@ def sync(payload):
                 continue
             # Create only after a unique valid book employee and department are confirmed.
             person = matches[0]
-            source_email = str(person.get('biz_mail') or person.get('email') or '').strip()
+            source_email = str(person.get('email') or '').strip()
             if source_email and ('@' not in source_email or any(c.isspace() for c in source_email)):
                 source_email = ''
             created_account = user['id'] is None
