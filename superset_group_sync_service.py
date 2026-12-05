@@ -187,6 +187,16 @@ def sync(payload):
         roles = api.all('roles')
         role_map = {r['name']: r['id'] for r in roles}
         managed_roles = {r['id'] for r in roles if r['name'].startswith(role_prefix)}
+        base_role_name = os.getenv('GROUP_BASE_ROLE', 'BI_BASE_VIEWER').strip()
+        base_role_id = role_map.get(base_role_name)
+        if base_role_name and base_role_id is None:
+            raise ValueError('Configured GROUP_BASE_ROLE does not exist')
+        if not dry_run and base_role_id is not None:
+            for group in groups:
+                current_group_roles = {r['id'] for r in group.get('roles', [])}
+                if group['name'].startswith(prefix) and base_role_id not in current_group_roles:
+                    api.call('PUT', f"/api/v1/security/groups/{group['id']}",
+                             json={'roles': sorted(current_group_roles | {base_role_id})})
         results = []
         for user in users:
             try:
@@ -233,7 +243,7 @@ def sync(payload):
                     if target is None:
                         group = api.call('POST', '/api/v1/security/groups/', json={
                             'name': name, 'description': 'Business department group managed by sync service',
-                            'roles': [], 'users': []})
+                            'roles': [base_role_id] if base_role_id is not None else [], 'users': []})
                         target = group.get('id', group.get('result', {}).get('id'))
                         if target is None:
                             raise RuntimeError('Group creation returned no ID')
@@ -275,7 +285,7 @@ def sync(payload):
                 if changed and not dry_run:
                     if target is None:
                         created = api.call('POST', '/api/v1/security/groups/', json={
-                            'name': name, 'description': 'Business department group managed by sync service', 'roles': [], 'users': []})
+                            'name': name, 'description': 'Business department group managed by sync service', 'roles': [base_role_id] if base_role_id is not None else [], 'users': []})
                         target = created.get('id', created.get('result', {}).get('id'))
                         if target is None:
                             raise RuntimeError('Group creation returned no ID')

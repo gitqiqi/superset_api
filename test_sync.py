@@ -24,6 +24,10 @@ class FakeClient:
         if method == 'GET':
             return {'result': {'groups': [{'id': x} for x in self.membership], 'roles': [{'id': r} for r in self.roles], 'email': self.email}}
         self.writes.append((method, path, kwargs['json']))
+        if method == 'PUT' and '/groups/' in path:
+            gid = int(path.rstrip('/').split('/')[-1])
+            next(g for g in self.groups if g['id'] == gid)['roles'] = [{'id': r} for r in kwargs['json']['roles']]
+            return {}
         if method == 'PUT':
             if set(kwargs['json']) == {'roles'}:
                 self.roles = kwargs['json']['roles']
@@ -57,9 +61,19 @@ class SyncTests(unittest.TestCase):
         self.db_patch.start()
         self.addCleanup(self.client_patch.stop)
         self.addCleanup(self.db_patch.stop)
-        self.env = patch.dict(os.environ, {'GROUP_PREFIX': 'box_', 'SOURCE_PASSWORD_FORMAT': 'plaintext'})
+        self.env = patch.dict(os.environ, {'GROUP_PREFIX': 'box_', 'SOURCE_PASSWORD_FORMAT': 'plaintext', 'GROUP_BASE_ROLE': ''})
         self.env.start()
         self.addCleanup(self.env.stop)
+
+    def test_base_role_is_added_to_department_groups_only(self):
+        original_all = self.api.all
+        self.api.groups[0]['roles'] = [{'id': 77}]
+        with patch.dict(os.environ, {'GROUP_BASE_ROLE': 'BI_BASE_VIEWER'}):
+            with patch.object(self.api, 'all', side_effect=lambda resource: original_all(resource) + ([{'id': 7, 'name': 'BI_BASE_VIEWER'}] if resource == 'roles' else [])):
+                app.sync({'dry_run': False})
+        self.assertEqual({r['id'] for r in self.api.groups[0]['roles']}, {7, 77})
+        self.assertNotIn('roles', self.api.groups[1])
+        self.assertEqual(self.api.groups[2]['roles'], [{'id': 7}])
 
     def test_preview_never_writes(self):
         result = app.sync({})
